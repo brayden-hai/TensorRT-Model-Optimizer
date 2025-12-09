@@ -331,10 +331,10 @@ def main(args):
         )
     else:
         if args.dataset is None:
-            args.dataset = ["cnn_dailymail", "nemotron-post-training-dataset-v2"]
-            warnings.warn(
-                "No dataset specified. Defaulting to cnn_dailymail and nemotron-post-training-dataset-v2."
-            )
+            # If a custom calibration text file is provided, do not set default dataset
+            if not getattr(args, "calib_txt", None):
+                args.dataset = ["cnn_dailymail"]
+                warnings.warn("No dataset specified. Defaulting to cnn_dailymail.")
         # Adjust calib_size to match dataset length by extending or truncating as needed
         args.calib_size = (args.calib_size + [args.calib_size[-1]] * len(args.dataset))[
             : len(args.dataset)
@@ -472,18 +472,63 @@ def main(args):
             assert tokenizer is not None and isinstance(
                 tokenizer, (PreTrainedTokenizer, PreTrainedTokenizerFast)
             ), "The PreTrainedTokenizer must be set"
-            # Labels are only needed for gradient-based auto_quantize
-            include_labels = (
-                args.auto_quantize_bits is not None and args.auto_quantize_method == "gradient"
-            )
-            calib_dataloader = get_dataset_dataloader(
-                dataset_name=args.dataset,
-                tokenizer=tokenizer,
-                batch_size=args.batch_size,
-                num_samples=args.calib_size,
-                device=device,
-                include_labels=include_labels,
-            )
+            # Support custom calibration text file with one sample per line
+            if getattr(args, "calib_txt", None):
+                try:
+                    with open(args.calib_txt, "r", encoding="utf-8") as f:
+                        lines = [ln.strip() for ln in f if ln.strip()]
+                except FileNotFoundError:
+                    raise FileNotFoundError(f"--calib_txt file not found: {args.calib_txt}")
+
+                target_num = sum(args.calib_size) if isinstance(args.calib_size, list) else int(
+                    args.calib_size
+                )
+                if target_num > 0:
+                    lines = lines[:target_num]
+
+                batch_encoded = tokenizer.batch_encode_plus(
+                    lines,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=True,
+                    max_length=getattr(args, "calib_max_length", 512),
+                )
+                if device:
+                    batch_encoded = batch_encoded.to(device)
+
+                if args.auto_quantize_bits is not None:
+                    batch_encoded["labels"] = torch.where(
+                        batch_encoded["attention_mask"] > 0.5,
+                        batch_encoded["input_ids"],
+                        -100,
+                    )
+
+                class _TxtDataset(torch.utils.data.Dataset):
+                    def __init__(self, encodings):
+                        self.enc = encodings
+
+                    def __len__(self):
+                        return self.enc["input_ids"].shape[0]
+
+                    def __getitem__(self, idx):
+                        return {k: v[idx] for k, v in self.enc.items()}
+
+                calib_dataloader = torch.utils.data.DataLoader(
+                    _TxtDataset(batch_encoded), batch_size=args.batch_size, shuffle=False
+                )
+            else:
+                # Labels are only needed for gradient-based auto_quantize
+                include_labels = (
+                    args.auto_quantize_bits is not None and args.auto_quantize_method == "gradient"
+                )
+                calib_dataloader = get_dataset_dataloader(
+                    dataset_name=args.dataset,
+                    tokenizer=tokenizer,
+                    batch_size=args.batch_size,
+                    num_samples=args.calib_size,
+                    device=device,
+                    include_labels=include_labels,
+                )
 
         quant_cfg = build_quant_cfg(
             args.qformat,
@@ -752,6 +797,20 @@ if __name__ == "__main__":
         ),
         type=str,
         default=None,
+    )
+    parser.add_argument(
+        "--calib_txt",
+        help=(
+            "Path to a text file with one sample per line for calibration. "
+            "If provided, overrides --dataset/--calib_size for LLM text models."
+        ),
+        default=None,
+    )
+    parser.add_argument(
+        "--calib_max_length",
+        help="Max tokenized length for samples from --calib_txt",
+        type=int,
+        default=512,
     )
     parser.add_argument("--inference_tensor_parallel", type=int, default=1)
     parser.add_argument("--inference_pipeline_parallel", type=int, default=1)
