@@ -353,7 +353,7 @@ def main(args):
             # Convert to list if it's a tuple (defensive programming)
             language_model_lineage = list(language_model_lineage)
             language_model = language_model_lineage[-1]
-            ancestors = language_model_lineage[:-1]
+            ancestors = [a for a in language_model_lineage[:-1] if a is not None]
             # Apply disabled quant to all modules that are not part of language_model so we can exclude them during
             # HF export.
             disabled_quant_cfg = {
@@ -363,10 +363,11 @@ def main(args):
 
             memo = set(ancestors) | {language_model}
             for ancestor in ancestors:
-                for _, module in ancestor.named_children():
-                    if module not in memo:
-                        mtq.quantize(module, disabled_quant_cfg, forward_loop=None)
-                        memo.add(module)
+                if ancestor is not None:
+                    for _, module in ancestor.named_children():
+                        if module not in memo:
+                            mtq.quantize(module, disabled_quant_cfg, forward_loop=None)
+                            memo.add(module)
 
             model = language_model
             model_type = get_model_type(model)
