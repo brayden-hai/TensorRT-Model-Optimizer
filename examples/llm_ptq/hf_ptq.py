@@ -336,9 +336,11 @@ def main(args):
                 args.dataset = ["cnn_dailymail"]
                 warnings.warn("No dataset specified. Defaulting to cnn_dailymail.")
         # Adjust calib_size to match dataset length by extending or truncating as needed
-        args.calib_size = (args.calib_size + [args.calib_size[-1]] * len(args.dataset))[
-            : len(args.dataset)
-        ]
+        # Only adjust if dataset is provided (not when using calib_txt)
+        if args.dataset is not None:
+            args.calib_size = (args.calib_size + [args.calib_size[-1]] * len(args.dataset))[
+                : len(args.dataset)
+            ]
         tokenizer = get_tokenizer(args.pyt_ckpt_path, trust_remote_code=args.trust_remote_code)
 
         default_padding_side = tokenizer.padding_side
@@ -348,8 +350,10 @@ def main(args):
         # We only quantize the language model for VLMs other than the type supported above.
         language_model_lineage = get_language_model_from_vl(full_model)
         if language_model_lineage is not None:
-            language_model = language_model_lineage.pop(-1)
-            ancestors = language_model_lineage
+            # Convert to list if it's a tuple (defensive programming)
+            language_model_lineage = list(language_model_lineage)
+            language_model = language_model_lineage[-1]
+            ancestors = language_model_lineage[:-1]
             # Apply disabled quant to all modules that are not part of language_model so we can exclude them during
             # HF export.
             disabled_quant_cfg = {
@@ -475,13 +479,15 @@ def main(args):
             # Support custom calibration text file with one sample per line
             if getattr(args, "calib_txt", None):
                 try:
-                    with open(args.calib_txt, "r", encoding="utf-8") as f:
+                    with open(args.calib_txt, encoding="utf-8") as f:
                         lines = [ln.strip() for ln in f if ln.strip()]
                 except FileNotFoundError:
                     raise FileNotFoundError(f"--calib_txt file not found: {args.calib_txt}")
 
-                target_num = sum(args.calib_size) if isinstance(args.calib_size, list) else int(
-                    args.calib_size
+                target_num = (
+                    sum(args.calib_size)
+                    if isinstance(args.calib_size, list)
+                    else int(args.calib_size)
                 )
                 if target_num > 0:
                     lines = lines[:target_num]
